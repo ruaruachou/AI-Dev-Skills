@@ -47,6 +47,12 @@ class ReviewedLines(unittest.TestCase):
         expected = b"using System;\nclass A {}\nclass E {}\nclass D {}\nclass F {}\n"
         self.merged(base, ours, theirs, expected)
 
+    def test_separate_regions_with_repeated_braces_and_a_unique_anchor(self):
+        start, end = b"}\n}\n", b"last();\n"
+        center = b"\nvoid Untouched() {}\n\n"
+        self.merged(start + center + end, b"}\n" + center + end,
+                    start + center + b"changed();\n", b"}\n" + center + b"changed();\n")
+
     def test_adjacent_line_replacements(self):
         self.merged(b"A();\nB();\n", b"X();\nB();\n", b"A();\nY();\n", b"X();\nY();\n")
 

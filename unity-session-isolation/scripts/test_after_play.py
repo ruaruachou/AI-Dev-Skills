@@ -155,6 +155,23 @@ class AfterPlay(unittest.TestCase):
         self.assertTrue(other.exists())
         self.assertEqual((Path(self.job()["backup"]) / "before" / FILE).read_bytes(), PEER)
 
+    def test_approved_peer_goes_first_even_if_queued_later(self):
+        other = Path(self.cmd("acquire", "peer")["project"])
+        (other / FILE).write_bytes(PEER)
+        key = self.cmd("plan", "peer")["digest"]
+        approved = self.cmd("plan", peer=[key])
+        self.queue(peer=[key], review=approved["review"])
+        self.cmd("queue", "peer", plan=key)
+        for _ in range(3):
+            self.tick()
+        self.assertFalse(other.exists())
+        self.assertEqual((self.main / FILE).read_bytes(), PEER)
+        for _ in range(3):
+            self.tick()
+        self.assertEqual([j["state"] for j in q.jobs(self.main)], ["done", "done"])
+        self.assertEqual((self.main / FILE).read_bytes(), OURS.replace(b"C", b"Three"))
+        self.assertFalse(self.copy.exists())
+
     def test_gate_turns_busy_after_staging(self):
         self.queue()
         answers = iter(("edit", "playing"))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import difflib
+import itertools
 import os
 from pathlib import Path
 import re
@@ -235,6 +236,40 @@ def advance(main, j):
         save(main, j)
 
 
+def next_job(pending):
+    """Keep writes and imports together. Prefer orders that preserve reviewed combinations."""
+    for j in pending:
+        if j["state"] != "queued":
+            return j
+    check(len(pending) <= 3, "unexpected number of active leases")
+
+    def score(order):
+        # Compare only previously reviewed hashes here. validate() still checks
+        # the actual project, work copy and combined file before writing.
+        seen = {}
+        count = 0
+        for job in order:
+            proposed = {}
+            for c in job["changes"]:
+                path = c["path"]
+                current = seen.get(path, c["before"])
+                if current == c["before"]:
+                    proposed[path] = c["after"]
+                    continue
+                matches = [a for a in job["candidates"]
+                           if a["path"] == path and a["live"] == current]
+                if not matches:
+                    break
+                proposed[path] = matches[0]["result"]
+            else:
+                count += 1
+                seen.update(proposed)
+        return count
+
+    # At most six orders. With equal scores retain the original queue order.
+    return max(itertools.permutations(pending), key=score)[0]
+
+
 def tick(main, token, stable):
     marker = folder(main) / "worker"
     with u.exclusive(main):
@@ -251,7 +286,7 @@ def tick(main, token, stable):
         if not stable:
             return True
         # Finish imports before processing the next plan.
-        j = next((j for j in pending if j["state"] != "queued"), pending[0])
+        j = next_job(pending)
         try:
             advance(main, j)
         except Exception as exc:
