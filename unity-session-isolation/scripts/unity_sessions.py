@@ -17,6 +17,9 @@ import zipfile
 
 import editor_gate
 
+if __name__ == "__main__":
+    sys.modules["unity_sessions"] = sys.modules[__name__]
+
 ROOTS = ("Assets", "Packages", "ProjectSettings")
 SETTINGS = "ProjectSettings/ProjectSettings.asset"
 MARKER = ".unity-session.json"
@@ -278,7 +281,7 @@ def actual(root, name):
     return hash_data(dest.read_bytes())
 
 
-def commit(main, work, lease, changes):
+def commit(main, work, lease, changes, overrides=None, before_write=None):
     # Back up only the reviewed delta. Keep it outside Assets after success too.
     folder = control(main) / "backups"
     plain(folder)
@@ -294,10 +297,12 @@ def commit(main, work, lease, changes):
             check(hash_data(original) == diff["before"], f"unstable main: {name}")
             atomic(journal / "before" / name, original)
         if diff["after"]:
-            proposed = contents(work, name, lease)
+            proposed = overrides[name] if overrides and name in overrides else contents(work, name, lease)
             check(hash_data(proposed) == diff["after"], f"unstable copy: {name}")
             atomic(journal / "after" / name, proposed)
     check(editor_gate.state(main) in SAFE, "main is no longer idle; nothing written")
+    if before_write:
+        before_write(journal)
     done = []
     try:
         last_gate = time.monotonic()
@@ -332,6 +337,16 @@ def commit(main, work, lease, changes):
     return str(journal)
 
 
+def cleanup(main, slot, lease, work):
+    check(editor_gate.state(work) == "closed", "copy must be closed before release")
+    check(plain(slot / MARKER) and read_json(slot / MARKER) == lease, "invalid lease")
+    check({q.name for q in slot.iterdir()} == {MARKER, "base.json", "base.zip", lease["id"]},
+          "unmanaged files in slot")
+    check(list(work.parent.iterdir()) == [work], "move extra output out of the slot first")
+    check_output(work)
+    remove_copy(main, slot, work)
+
+
 def command(main, owner, args):
     mine = None
     listing = []
@@ -341,9 +356,21 @@ def command(main, owner, args):
         if owned:
             check(mine is None, "duplicate lease")
             mine = (slot, lease, work)
-    if args.action == "status":
-        return dict(main=editor_gate.state(main), slots=listing,
-                    occupied=[p.name for p in slots(main) if p.exists()])
+    if args.action in ("status", "queue", "resume", "cancel") or args.peer or (control(main) / "queue").exists():
+        import after_play
+        if args.action == "status":
+            return dict(main=editor_gate.state(main), slots=listing,
+                        occupied=[p.name for p in slots(main) if p.exists()],
+                        **after_play.report(main))
+        if args.action == "resume":
+            return after_play.launch(main)
+        if mine:
+            if args.action == "cancel":
+                return after_play.cancel(main, mine[1])
+            if args.action == "queue" or (args.peer and args.action == "plan"):
+                return after_play.prepare(main, mine, args)
+            if args.action != "plan":
+                after_play.check_free(main, mine[1])
     if args.action == "acquire" and not mine:
         return allocate(main, owner)
     check(mine, "this session has no copy")
@@ -358,13 +385,7 @@ def command(main, owner, args):
     check(not conflicts, f"conflict, merge nothing: {conflicts}")
     if args.action == "release":
         check(not changes, "unmerged work: inspect plan")
-        check(editor_gate.state(work) == "closed", "copy must be closed before release")
-        check(plain(slot / MARKER) and read_json(slot / MARKER) == lease, "invalid lease")
-        check({q.name for q in slot.iterdir()} == {MARKER, "base.json", "base.zip", lease["id"]},
-              "unmanaged files in slot")
-        check(list(work.parent.iterdir()) == [work], "move extra output out of the slot first")
-        check_output(work)
-        remove_copy(main, slot, work)
+        cleanup(main, slot, lease, work)
         return dict(released=slot.name)
     check(args.plan and args.plan == digest, "changed plan; review current diff")
     check(args.allow_delete or all(c["after"] for c in changes), "deletions require --allow-delete")
@@ -399,10 +420,13 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "acquire", "plan", "merge", "release"))
+    parser.add_argument("action", choices=("status", "acquire", "plan", "merge", "release",
+                                           "queue", "resume", "cancel"))
     parser.add_argument("--project", required=True, help="primary Unity directory")
     parser.add_argument("--session", default=os.getenv("CODEX_THREAD_ID"))
     parser.add_argument("--plan", help="reviewed digest returned by plan")
+    parser.add_argument("--peer", action="append", default=[], help="review an exact pending C# variant")
+    parser.add_argument("--review", help="digest for the reviewed alternatives from plan --peer")
     parser.add_argument("--allow-delete", action="store_true")
     parser.add_argument("--wait", type=int, default=0, help="maximum seconds to wait for the primary editor")
     try:
