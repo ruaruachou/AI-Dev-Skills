@@ -1,0 +1,4 @@
+interface:
+  display_name: "Unity 多会话隔离开发"
+  short_description: "为并行开发会话分配独立 Unity 工程和存档，退出试玩后再检查冲突并合并"
+  default_prompt: "使用 $unity-session-isolation 在独立副本中开发和验证，等主工程停止 Play 后再合并。"
